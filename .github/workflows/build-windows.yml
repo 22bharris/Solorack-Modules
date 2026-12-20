@@ -1,0 +1,75 @@
+name: Build SoloRack module (Windows)
+
+# Run it from the Actions tab: pick a module and 32 bit (Win32) / 64 bit.
+# The result is an artifact: a zip holding the ready-to-copy data folder (DLL + .ini + Skin).
+# The full compiler output is always uploaded as build-log, even if the build fails.
+on:
+  workflow_dispatch:
+    inputs:
+      module:
+        description: Module to build
+        type: choice
+        default: Tonic
+        options: [Tonic, AnalogToDigital, Teletype, Droid]
+      architecture:
+        description: 32 bit = Win32 (SoloRack 32 bit), 64 bit = x64 (SoloRack 64 bit)
+        type: choice
+        default: Win32
+        options: [Win32, x64, both]
+      sdk_ref:
+        description: SoloRack-SDK branch, tag or commit
+        type: string
+        default: master
+
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.architecture == 'both' && '["Win32","x64"]' || format('["{0}"]', inputs.architecture)) }}
+    name: ${{ inputs.module }} (${{ matrix.arch }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the SoloRack SDK
+        shell: pwsh
+        run: |
+          git clone https://github.com/ammar-mu/SoloRack-SDK sdk
+          git -C sdk checkout "${{ inputs.sdk_ref }}"
+          git -C sdk log -1 --oneline
+          if (-not (Test-Path sdk/vstgui/vstgui.cpp)) { throw "SDK checkout has no vstgui/vstgui.cpp" }
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path logs | Out-Null
+          cmake -S "SoloRack-${{ inputs.module }}" -B build -G "Visual Studio 17 2022" -A ${{ matrix.arch }} `
+            -DSOLORACK_SDK="$env:GITHUB_WORKSPACE/sdk" 2>&1 | Tee-Object -FilePath logs/configure.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2>&1 | Tee-Object -FilePath logs/build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install (collect the data folder)
+        shell: pwsh
+        run: |
+          cmake --install build --config Release --prefix dist 2>&1 | Tee-Object -FilePath logs/install.log
+          Get-ChildItem -Recurse dist -Include *.dll,*.ini | Select-Object FullName, Length
+
+      - name: Upload module
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.module }}-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ inputs.module }}-${{ matrix.arch }}
+          path: logs/
